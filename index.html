@@ -184,3 +184,146 @@ button.danger{background:transparent;color:#9b1c1c;border-color:#9b1c1c}
 .msg.err{color:#9b1c1c}
 .top{display:flex;justify-content:space-between;align-items:center;gap:1rem;padding:1rem 0}
 @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Admin Masjid</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;600&family=Source+Serif+4:opsz,wght@8..60,600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="wrap">
+  <div class="top"><h1 style="margin:0;font-size:1.6rem">Admin masjid</h1><span><a href="index.html">Lihat situs</a> <button class="alt" id="keluar" hidden>Keluar</button></span></div>
+
+  <div id="login" class="panel" hidden>
+    <h2>Masuk pengurus</h2>
+    <label for="email">Email</label><input id="email" type="email" autocomplete="username">
+    <label for="sandi">Kata sandi</label><input id="sandi" type="password" autocomplete="current-password">
+    <p><button id="masuk">Masuk</button></p>
+    <p class="msg err" id="login-msg" role="alert"></p>
+  </div>
+
+  <div id="app" hidden>
+    <div class="tabs" role="tablist" id="tabs"></div>
+    <div class="panel" id="panel"></div>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script src="config.js"></script>
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const today = new Date().toLocaleDateString('sv-SE');
+const db = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+function days(a, b) {
+  const out = [], end = new Date(b + 'T00:00:00Z');
+  for (const d = new Date(a + 'T00:00:00Z'); d <= end && out.length < 62; d.setUTCDate(d.getUTCDate() + 1)) out.push(d.toISOString().slice(0, 10));
+  return out;
+}
+function say(host, text, err) { const m = host.querySelector('.msg'); m.textContent = text; m.className = 'msg' + (err ? ' err' : ''); }
+
+// Form generik untuk satu baris data (per tanggal atau satu baris tetap)
+function formTab(host, {table, keyCol = 'id', withDate = false, range = false, fields}) {
+  host.innerHTML =
+    (withDate ? `<label for="k">Tanggal</label><input type="date" id="k" value="${today}">` : '') +
+    '<div class="row">' + fields.map(f =>
+      `<div class="${f.t === 'textarea' || f.wide ? 'wide' : ''}"><label for="f-${f.k}">${f.l}</label>` +
+      (f.t === 'textarea' ? `<textarea id="f-${f.k}"></textarea>` : `<input id="f-${f.k}" type="${f.t || 'text'}">`) + '</div>').join('') + '</div>' +
+    (range ? '<label for="sampai">Terapkan juga sampai tanggal (opsional)</label><input type="date" id="sampai">' : '') +
+    '<p><button id="simpan">Simpan</button></p><p class="msg" role="status"></p>';
+
+  const key = () => withDate ? host.querySelector('#k').value : 1;
+  async function fill() {
+    const {data, error} = await db.from(table).select('*').eq(keyCol, key()).maybeSingle();
+    if (error) return say(host, 'Gagal memuat data: ' + error.message, true);
+    fields.forEach(f => { const val = data ? data[f.k] : ''; host.querySelector('#f-' + f.k).value = (f.t === 'time' && val) ? val.slice(0, 5) : (val ?? ''); });
+    say(host, data ? '' : 'Belum ada data untuk pilihan ini. Isi lalu simpan.');
+  }
+  if (withDate) host.querySelector('#k').addEventListener('change', fill);
+  host.querySelector('#simpan').addEventListener('click', async () => {
+    const obj = {};
+    fields.forEach(f => { obj[f.k] = host.querySelector('#f-' + f.k).value.trim() || null; });
+    let rows = [{...obj, [keyCol]: key()}];
+    if (range && host.querySelector('#sampai').value) {
+      if (host.querySelector('#sampai').value < key()) return say(host, 'Tanggal akhir harus setelah tanggal awal.', true);
+      rows = days(key(), host.querySelector('#sampai').value).map(d => ({...obj, [keyCol]: d}));
+    }
+    const {error} = await db.from(table).upsert(rows);
+    say(host, error ? 'Gagal menyimpan: ' + error.message : `Tersimpan (${rows.length} hari).`.replace(' (1 hari)', ''), !!error);
+  });
+  fill();
+}
+
+// Pengumuman: tambah, tampil/sembunyikan, hapus
+function announcements(host) {
+  host.innerHTML = `<label for="a-judul">Judul</label><input id="a-judul">
+    <label for="a-isi">Isi</label><textarea id="a-isi"></textarea>
+    <p><button id="tambah">Terbitkan pengumuman</button></p><p class="msg" role="status"></p><ul class="list" id="daftar"></ul>`;
+  async function list() {
+    const {data, error} = await db.from('announcements').select('*').order('created_at', {ascending:false});
+    if (error) return say(host, 'Gagal memuat: ' + error.message, true);
+    host.querySelector('#daftar').innerHTML = data.length ? data.map(a =>
+      `<li><h3>${esc(a.title)}</h3><div class="meta">${a.created_at.slice(0, 10)} · ${a.published ? 'Tayang' : 'Disembunyikan'}</div>
+       <button class="alt" data-t="${a.id}" data-p="${a.published}">${a.published ? 'Sembunyikan' : 'Tayangkan'}</button>
+       <button class="danger" data-d="${a.id}">Hapus</button></li>`).join('') : '<li class="empty">Belum ada informasi</li>';
+  }
+  host.querySelector('#tambah').addEventListener('click', async () => {
+    const title = host.querySelector('#a-judul').value.trim();
+    if (!title) return say(host, 'Judul wajib diisi.', true);
+    const {error} = await db.from('announcements').insert({title, body: host.querySelector('#a-isi').value.trim() || null});
+    if (error) return say(host, 'Gagal menerbitkan: ' + error.message, true);
+    host.querySelector('#a-judul').value = host.querySelector('#a-isi').value = '';
+    say(host, 'Pengumuman diterbitkan.'); list();
+  });
+  host.querySelector('#daftar').addEventListener('click', async e => {
+    const b = e.target.closest('button'); if (!b) return;
+    let r;
+    if (b.dataset.d) { if (!confirm('Hapus pengumuman ini?')) return; r = await db.from('announcements').delete().eq('id', b.dataset.d); }
+    else r = await db.from('announcements').update({published: b.dataset.p !== 'true'}).eq('id', b.dataset.t);
+    if (r.error) say(host, 'Gagal: ' + r.error.message, true); else { say(host, 'Berhasil.'); list(); }
+  });
+  list();
+}
+
+const TABS = [
+  ['Jadwal sholat', h => formTab(h, {table:'prayer_times', keyCol:'date', withDate:true, range:true, fields:[
+    {k:'subuh',l:'Subuh',t:'time'},{k:'dzuhur',l:'Dzuhur',t:'time'},{k:'ashar',l:'Ashar',t:'time'},
+    {k:'maghrib',l:'Maghrib',t:'time'},{k:'isya',l:'Isya',t:'time'},{k:'note',l:'Catatan (opsional)',wide:true}]})],
+  ['Sholat Jumat', h => formTab(h, {table:'jumat_schedule', keyCol:'date', withDate:true, fields:[
+    {k:'imam',l:'Imam'},{k:'khatib',l:'Khatib'},{k:'tema',l:'Tema khutbah',wide:true}]})],
+  ['Pengumuman', announcements],
+  ['Profil dan kontak', h => formTab(h, {table:'masjid_info', fields:[
+    {k:'name',l:'Nama masjid',wide:true},{k:'profile',l:'Profil masjid',t:'textarea'},{k:'address',l:'Alamat',t:'textarea'},
+    {k:'phone',l:'Telepon / WhatsApp'},{k:'hours',l:'Jam buka'},{k:'maps_url',l:'Tautan Google Maps (https://...)',wide:true}]})],
+  ['Donasi', h => formTab(h, {table:'donation_info', fields:[
+    {k:'bank',l:'Bank'},{k:'account_number',l:'Nomor rekening'},{k:'account_name',l:'Atas nama'},
+    {k:'qris_url',l:'Tautan gambar QRIS (https://...)',wide:true}]})]
+];
+
+function openTab(i) {
+  document.querySelectorAll('#tabs button').forEach((b, n) => { b.setAttribute('aria-selected', n === i); });
+  TABS[i][1]($('#panel'));
+}
+$('#tabs').innerHTML = TABS.map((t, i) => `<button role="tab" aria-selected="false" data-i="${i}">${t[0]}</button>`).join('');
+$('#tabs').addEventListener('click', e => { const b = e.target.closest('button'); if (b) openTab(+b.dataset.i); });
+
+function show(logged) {
+  $('#login').hidden = logged; $('#app').hidden = !logged; $('#keluar').hidden = !logged;
+  if (logged) openTab(0);
+}
+$('#masuk').addEventListener('click', async () => {
+  const {error} = await db.auth.signInWithPassword({email: $('#email').value.trim(), password: $('#sandi').value});
+  if (error) $('#login-msg').textContent = 'Email atau kata sandi salah.'; else show(true);
+});
+$('#keluar').addEventListener('click', async () => { await db.auth.signOut(); show(false); });
+db.auth.getSession().then(({data}) => show(!!data.session));
+</script>
+</body>
+</html>
